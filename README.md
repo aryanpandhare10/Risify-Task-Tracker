@@ -58,7 +58,8 @@ jira-lite/
     ├── schema.sql                # tables, triggers, RLS — run once in Supabase
     ├── compliance.sql            # compliance tables, role, seed data — run after schema.sql
     ├── compliance_documents.sql  # file attachments for compliance items/entities — run after compliance.sql
-    └── compliance_entity_fields.sql # company register fields (country, type, shareholders…) — run after compliance.sql
+    ├── compliance_entity_fields.sql # company register fields (country, type, shareholders…) — run after compliance.sql
+    └── audit_snapshot.sql        # Audit compliance snapshot tables (admin-only RLS)
 ```
 
 ## Roles
@@ -116,6 +117,22 @@ The app can only see files it created itself (`drive.file` permission), so
 files dropped into the Drive folder by hand won't appear in the app — upload
 through the Audit page. "Open in Drive" works for whoever has access to the
 folder; the Download button works for every admin.
+
+### Audit compliance snapshot (admin only)
+
+**Audit → 📊 Compliance snapshot** shows a product-wise compliance audit
+(Insurance first; Mutual Funds and PMS next): an overview by section
+(compliant / partially / non-compliant / not verified / N/A), every check with
+its regulatory reference, finding and the data still needed, a consolidated
+data-request list (CSV), business statistics, and Excel export. Admins can
+update a check's status, risk, owner, finding and notes in place.
+
+Audit results are **not** stored in this repository. They live in two Supabase
+tables readable only by admins (RLS) and are loaded by importing the JSON file
+produced by the offline audit tools (**⬆️ Import**). Re-importing updates
+checks by ID and keeps notes typed in the app.
+
+One-time setup: run `supabase/audit_snapshot.sql` in Supabase → SQL Editor.
 
 ### Entity register
 

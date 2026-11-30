@@ -465,6 +465,60 @@ def release_compliance_reminder(item_id: str) -> None:
 
 
 # ---------------------------------------------------------------
+# Audit compliance snapshots (product -> checks). Admin only (RLS).
+# Results are imported from a JSON file, never stored in git.
+# ---------------------------------------------------------------
+AUDIT_CHECK_FIELDS = ("section", "check_id", "requirement", "reference", "status", "risk",
+                      "finding", "evidence", "data_needed", "owner")
+
+
+def list_audit_snapshots() -> list:
+    sb = get_client()
+    return sb.table("audit_snapshots").select("*").order("product").execute().data
+
+
+def list_audit_checks(product: str) -> list:
+    sb = get_client()
+    return (
+        sb.table("audit_checks").select("*").eq("product", product)
+        .order("sort_order").execute().data
+    )
+
+
+def import_audit_snapshot(snapshot: dict, user_id: str) -> int:
+    """Create/refresh one product's snapshot and upsert its checks by check_id.
+    Auditor notes typed in the app are kept (the import never sends `notes`)."""
+    sb = get_client()
+    product = snapshot["product"]
+    now = dt.datetime.now(dt.timezone.utc).isoformat()
+    sb.table("audit_snapshots").upsert({
+        "product": product,
+        "entity": snapshot.get("entity"),
+        "as_of": snapshot.get("as_of"),
+        "regulatory_basis": snapshot.get("regulatory_basis"),
+        "sources": snapshot.get("sources") or [],
+        "stats": snapshot.get("stats") or {},
+        "updated_by": user_id,
+        "updated_at": now,
+    }).execute()
+    rows = []
+    for n, c in enumerate(snapshot["checks"]):
+        row = {k: c.get(k) for k in AUDIT_CHECK_FIELDS}
+        row.update(product=product, sort_order=n, updated_by=user_id, updated_at=now)
+        rows.append(row)
+    if rows:
+        sb.table("audit_checks").upsert(rows, on_conflict="product,check_id").execute()
+    return len(rows)
+
+
+def update_audit_check(check_id: str, user_id: str, **fields) -> dict:
+    sb = get_client()
+    fields.update(updated_by=user_id, updated_at=dt.datetime.now(dt.timezone.utc).isoformat())
+    res = sb.table("audit_checks").update(fields).eq("id", check_id).execute()
+    return res.data[0] if res.data else {}
+
+
+# ---------------------------------------------------------------
 # Activity / Reports -- "what did a user do in period X"
 # ---------------------------------------------------------------
 def get_user_activity(user_id: str, start: dt.date, end: dt.date) -> list:

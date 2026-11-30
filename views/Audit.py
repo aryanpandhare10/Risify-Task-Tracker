@@ -1,13 +1,17 @@
 """
-Audit document repository (admin only): Insurance, Mutual Funds, PMS, ...
-each split by financial year. Files are stored in Google Drive (gdrive.py),
-not Supabase, so storage is limited only by the Google account.
+Audit (admin only), two views:
+  - Compliance snapshot: product-wise compliance audit results (audit_snapshot.py,
+    data in Supabase).
+  - Documents: repository for Insurance, Mutual Funds, PMS, ... each split by
+    financial year. Files are stored in Google Drive (gdrive.py), not Supabase,
+    so storage is limited only by the Google account.
 """
 import datetime as dt
 
 import streamlit as st
 
 from auth import require_login
+import audit_snapshot
 import gdrive
 
 profile = require_login()
@@ -28,6 +32,12 @@ DEFAULT_CATEGORIES = {
 }
 
 st.title("🗂️ Audit")
+view = st.radio("View", ["📊 Compliance snapshot", "📁 Documents"], horizontal=True,
+                label_visibility="collapsed", key="au_view")
+if view == "📊 Compliance snapshot":
+    audit_snapshot.render(profile, list(DEFAULT_CATEGORIES))
+    st.stop()
+
 st.caption("Document repository by category and financial year. Files are stored in Google Drive "
            f"(folder **{gdrive._root_name()}**), so they can also be synced to a PC with Google Drive for desktop.")
 
