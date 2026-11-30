@@ -55,3 +55,8 @@ create policy "audit_snapshots_admin" on audit_snapshots for all to authenticate
 drop policy if exists "audit_checks_admin" on audit_checks;
 create policy "audit_checks_admin" on audit_checks for all to authenticated
   using (is_admin_user()) with check (is_admin_user());
+
+-- Newer Supabase projects don't grant table access to API roles by default.
+-- RLS above still limits every row to admins.
+grant select, insert, update, delete on public.audit_snapshots, public.audit_checks to authenticated;
+grant execute on function public.is_admin_user() to authenticated;
