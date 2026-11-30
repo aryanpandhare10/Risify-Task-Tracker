@@ -13,6 +13,13 @@ import streamlit as st
 
 import db
 
+# After a git push Streamlit Cloud re-runs pages but keeps already-imported
+# modules in memory, so an older db.py can lack the audit helpers until the
+# app is rebooted. Reload it once if so.
+if not hasattr(db, "list_audit_snapshots"):
+    import importlib
+    db = importlib.reload(db)
+
 STATUSES = ["Non-compliant", "Partially compliant", "Not verified", "Compliant", "Not applicable"]
 RISKS = ["High", "Medium", "Low"]
 ICON = {"Compliant": "🟢", "Partially compliant": "🟡", "Non-compliant": "🔴",
