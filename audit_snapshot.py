@@ -174,7 +174,11 @@ def _stats(stats: dict) -> None:
         st.markdown("**By product (all years)**")
         st.dataframe(pd.DataFrame([{"Product": k, **v} for k, v in bp.items()]), hide_index=True,
                      use_container_width=True)
-    other = {k: v for k, v in stats.items() if k not in ("fy", "by_product")}
+    kd = stats.get("key_dates") or []
+    if kd:
+        st.markdown(f"**Key dates** :gray[(audit window {stats.get('audit_window', '—')})]")
+        st.dataframe(pd.DataFrame(kd), hide_index=True, use_container_width=True)
+    other = {k: v for k, v in stats.items() if k not in ("fy", "by_product", "key_dates")}
     if other:
         with st.expander("Other statistics"):
             st.json(other)
