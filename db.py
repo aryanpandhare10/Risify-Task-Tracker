@@ -444,6 +444,68 @@ def _remove_document_files(paths: list) -> None:
         pass
 
 
+# ---------------------------------------------------------------
+# Project approval screenshots: images in the private "project-approvals"
+# Storage bucket, one project_approvals row per file (supabase/project_approvals.sql).
+# ---------------------------------------------------------------
+APPROVALS_BUCKET = "project-approvals"
+APPROVAL_MAX_BYTES = 10 * 1024 * 1024
+APPROVAL_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                  ".webp": "image/webp", ".gif": "image/gif"}
+
+
+def list_project_approvals(project_id: Optional[str] = None) -> list:
+    q = get_client().table("project_approvals").select("*")
+    if project_id:
+        q = q.eq("project_id", project_id)
+    return q.order("created_at").execute().data
+
+
+def upload_project_approval(project_id: str, uploaded_by: str, file_name: str, data: bytes) -> dict:
+    ext = os.path.splitext(file_name)[1].lower()
+    if ext not in APPROVAL_TYPES:
+        raise ValueError(f"{file_name}: only PNG, JPG, WEBP or GIF images are accepted.")
+    if len(data) > APPROVAL_MAX_BYTES:
+        raise ValueError(f"{file_name}: larger than {APPROVAL_MAX_BYTES // (1024 * 1024)} MB.")
+    sb = get_client()
+    path = f"{project_id}/{uuid.uuid4().hex}{ext}"
+    bucket = sb.storage.from_(APPROVALS_BUCKET)
+    bucket.upload(path, data, {"content-type": APPROVAL_TYPES[ext]})
+    try:
+        res = sb.table("project_approvals").insert({
+            "project_id": project_id, "file_name": file_name, "storage_path": path,
+            "content_type": APPROVAL_TYPES[ext], "size_bytes": len(data), "uploaded_by": uploaded_by,
+        }).execute()
+    except Exception:
+        bucket.remove([path])  # don't leave an unlisted file behind
+        raise
+    return res.data[0]
+
+
+def project_approval_urls(rows: list, expires_in: int = 3600) -> dict:
+    """storage_path -> short-lived signed URL, for showing the images inline."""
+    if not rows:
+        return {}
+    bucket = get_client().storage.from_(APPROVALS_BUCKET)
+    out = {}
+    for r in rows:
+        try:
+            res = bucket.create_signed_url(r["storage_path"], expires_in)
+            out[r["storage_path"]] = res.get("signedURL") or res.get("signedUrl")
+        except Exception:
+            out[r["storage_path"]] = None
+    return out
+
+
+def delete_project_approval(row: dict) -> None:
+    sb = get_client()
+    sb.table("project_approvals").delete().eq("id", row["id"]).execute()
+    try:
+        sb.storage.from_(APPROVALS_BUCKET).remove([row["storage_path"]])
+    except Exception:
+        pass  # row is gone; a leftover file is unreachable
+
+
 def claim_compliance_reminder(item_id: str, due_date: str) -> bool:
     """Atomically mark an item's reminder as sent for this due date; True only
     for the one caller that flipped it, so sessions don't send duplicates."""

@@ -8,6 +8,11 @@ from db import (
     list_projects, list_tasks, list_profiles, update_project,
     list_digital_assets, create_digital_asset, update_digital_asset, delete_digital_asset,
 )
+import db
+
+if not hasattr(db, "list_project_approvals"):  # Streamlit Cloud can keep an old db module after a deploy
+    import importlib
+    importlib.reload(db)
 import notify
 import utils
 
@@ -65,6 +70,85 @@ def _set_project_status(p: dict, completed: bool) -> None:
     st.session_state["overview_ver"] = st.session_state.get("overview_ver", 0) + 1
 
 
+# Approval screenshots (completed projects). If the table isn't set up yet
+# (supabase/project_approvals.sql not run), the feature just stays hidden.
+try:
+    approvals = db.list_project_approvals()
+    approvals_ready = True
+except Exception:
+    approvals, approvals_ready = [], False
+approvals_by_project = {}
+for a in approvals:
+    approvals_by_project.setdefault(a["project_id"], []).append(a)
+
+
+def _approval_label(p: dict) -> str:
+    if not _is_completed(p):
+        return ""
+    n = len(approvals_by_project.get(p["id"], []))
+    return f"📸 {n}" if n else "⚠️ None"
+
+
+def _upload_approvals(p: dict, files: list) -> None:
+    done, errors = 0, []
+    for f in files:
+        try:
+            db.upload_project_approval(p["id"], profile["id"], f.name, f.getvalue())
+            done += 1
+        except Exception as e:
+            errors.append(f"{f.name}: {e}")
+    msg = f"Added {done} approval screenshot(s) to {p['key']} — {p['name']}."
+    if errors:
+        msg += " Not added: " + "; ".join(errors)
+    st.session_state["proj_flash"] = msg
+    st.session_state["approval_up_ver"] = st.session_state.get("approval_up_ver", 0) + 1
+
+
+def _delete_approval(a: dict) -> None:
+    db.delete_project_approval(a)
+    st.session_state["proj_flash"] = f"Removed {a['file_name']}."
+
+
+def _approvals_section(p: dict) -> None:
+    rows = approvals_by_project.get(p["id"], [])
+    st.markdown(f"**📸 Approval screenshots — {p['key']} — {p['name']}**")
+    can_upload = is_admin or p.get("lead_id") == profile["id"]
+    if can_upload:
+        with st.form(f"approval_form_{p['id']}_{st.session_state.get('approval_up_ver', 0)}",
+                     clear_on_submit=True, border=False):
+            files = st.file_uploader(
+                "Add approval screenshots (PNG, JPG, WEBP or GIF, up to 10 MB each). Select several at once.",
+                type=["png", "jpg", "jpeg", "webp", "gif"], accept_multiple_files=True,
+            )
+            if st.form_submit_button("⬆️ Upload", type="primary"):
+                if files:
+                    _upload_approvals(p, files)
+                    st.rerun()
+                else:
+                    st.warning("Choose at least one image first.")
+    if not rows:
+        st.caption("No approval screenshots yet."
+                   + ("" if can_upload else " The project owner or an admin can add them."))
+        return
+    urls = db.project_approval_urls(rows)
+    cols = st.columns(3)
+    for i, a in enumerate(rows):
+        with cols[i % 3]:
+            url = urls.get(a["storage_path"])
+            if url:
+                st.image(url, use_container_width=True)
+            else:
+                st.caption("Preview unavailable.")
+            st.caption(f"{a['file_name']}  \n{id_to_name.get(a.get('uploaded_by'), 'Unknown')} · "
+                       f"{str(a.get('created_at') or '')[:10]}")
+            b1, b2 = st.columns(2)
+            if url:
+                b1.link_button("🔍 Full size", url, use_container_width=True)
+            if is_admin or a.get("uploaded_by") == profile["id"]:
+                b2.button("🗑️ Delete", key=f"del_appr_{a['id']}", use_container_width=True,
+                          on_click=_delete_approval, args=(a,))
+
+
 # Active projects first, completed ones after (each group keeps its order).
 overview_projects = sorted(projects, key=_is_completed)
 overview_rows = []
@@ -75,6 +159,7 @@ for p in overview_projects:
         "Status": (
             f"✅ Completed {p.get('completed_on') or ''}".strip() if _is_completed(p) else "🔵 Active"
         ),
+        **({"Approvals": _approval_label(p)} if approvals_ready else {}),
         "Owner": id_to_name.get(p.get("lead_id"), "Unassigned"),
         "Priority": (p.get("priority") or "medium").title(),
         "Next task completion": p.get("completion_date") or "—",
@@ -117,6 +202,9 @@ else:
                 help=(f"{open_tasks} task(s) are still open — they are left as they are."
                       if open_tasks else "All tasks are done."),
             )
+    if approvals_ready and _is_completed(sel):
+        _approvals_section(sel)
+        st.divider()
     main_tasks = sorted(
         [t for t in tasks_by_project[sel["id"]] if not t.get("parent_id")],
         key=lambda t: (t.get("due_date") is None, t.get("due_date") or ""),

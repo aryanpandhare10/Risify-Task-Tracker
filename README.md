@@ -134,6 +134,15 @@ checks by ID and keeps notes typed in the app.
 
 One-time setup: run `supabase/audit_snapshot.sql` in Supabase → SQL Editor.
 
+### Project approval screenshots
+On the **Dashboard**, select a completed project in *Project overview* to see its
+**📸 Approval screenshots**. Admins and the project's owner can upload several images at
+once (PNG, JPG, WEBP or GIF, up to 10 MB each); every signed-in user can view them, and the
+overview table shows how many each completed project has (⚠️ None if missing). Images are
+kept in the private `project-approvals` Storage bucket. Set up once by running
+`supabase/project_approvals.sql` in the SQL Editor (the database enforces who can upload:
+only while the project is completed).
+
 ### Entity register
 
 The Entities tab lists companies in register format (country, type, business
