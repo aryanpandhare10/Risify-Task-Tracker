@@ -16,6 +16,7 @@ import pandas as pd
 import streamlit as st
 
 import db
+import ui
 import utils
 
 ss = st.session_state
@@ -67,18 +68,46 @@ def render(*, entities: list, items: list, profile: dict, today: dt.date, docs_b
         p = by_id.get(i.get("parent_id"))
         return f"{p['particulars']} › {i['particulars']}" if p else i["particulars"]
 
-    # ---------------- headline numbers ----------------
+    # ---------------- headline numbers (click one to highlight its rows) ----------------
+    # Every number here is counted from exactly the rows the table shows, with the
+    # same rule as the table's Status / Compliance columns.
+    groups = {
+        "overdue": [i["id"] for i in dated if verdict[i["id"]] == "overdue"],
+        "due_soon": [i["id"] for i in dated if alert[i["id"]] == "due_soon"],
+        "breach": [i["id"] for i in dated if verdict[i["id"]] == "breach"],
+        "unproven": [i["id"] for i in dated if verdict[i["id"]] == "unproven"],
+        "compliant": [i["id"] for i in dated if verdict[i["id"]] == "compliant"],
+        "needs_date": [i["id"] for i in undated],
+    }
+    n = {k: len(v) for k, v in groups.items()}
+    focus = ui.kpi_cards([
+        {"key": "overdue", "label": "🔴 Overdue", "value": n["overdue"], "count": n["overdue"]},
+        {"key": "due_soon", "label": "🟠 Due soon", "value": n["due_soon"], "count": n["due_soon"],
+         "help": "Inside each item's reminder window (the 'Remind (days before)' setting). Click to highlight."},
+        {"key": "breach", "label": "⚠️ Late last cycle", "value": n["breach"], "count": n["breach"],
+         "help": "Not overdue now, but the last cycle was done late or the condition was not met. Click to highlight."},
+        {"key": "unproven", "label": "⚪ No record yet", "value": n["unproven"], "count": n["unproven"],
+         "help": "No completion recorded yet: record the last cycle with its actual date. Click to highlight."},
+        {"key": "compliant", "label": "✅ Compliant", "value": f"{n['compliant']}/{len(dated)}",
+         "count": n["compliant"]},
+        {"key": "needs_date", "label": "📅 Needs a date", "value": n["needs_date"], "count": n["needs_date"],
+         "help": "Obligations that can't be tracked until a due date is entered. Click to open the list."},
+    ], state_key="reg_focus", prefix="reg")
+    focus_ids = set(groups.get(focus) or [])
+
     year_ago = (today - dt.timedelta(days=365)).isoformat()
     scored = [h for i in mine for h in hist_by_item.get(i["id"], [])
               if h["outcome"] in ("on_time", "late", "met", "not_met") and (h.get("due_date") or "") >= year_ago]
     good = sum(1 for h in scored if h["outcome"] in ("on_time", "met"))
-    m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("🔴 Overdue", sum(1 for v in verdict.values() if v == "overdue"))
-    m2.metric("🟠 Due in 30 days", sum(1 for i in dated if 0 <= utils.compliance_days_left(i, today) <= 30))
-    m3.metric("✅ Compliant", f"{sum(1 for v in verdict.values() if v == 'compliant')}/{len(dated)}")
-    m4.metric("On time, last 12 months", f"{round(100 * good / len(scored))}%" if scored else "—",
-              help="Share of completions and checks recorded on time / met, for cycles due in the last 12 months.")
-    m5.metric("⚪ Needs a date", len(undated))
+    if scored:
+        st.caption(f"On time over the last 12 months: **{round(100 * good / len(scored))}%** "
+                   f"({good} of {len(scored)} recorded cycles)")
+
+    if focus == "needs_date" and undated:
+        ui.anchor("reg-undated")
+        with st.container(border=True):
+            _undated_editor(undated, title, ver, bump, flash)
+        ui.scroll_to_once("reg-undated", "reg_focus")
 
     # ---------------- filters ----------------
     regulators = sorted({i["regulator"] for i in tracked if i.get("regulator")})
@@ -97,10 +126,18 @@ def render(*, entities: list, items: list, profile: dict, today: dt.date, docs_b
                      or (f_window == "Next 30 days" and days <= 30) or (f_window == "Next 90 days" and days <= 90))
                 and (not f_verdict or verdict[i["id"]] in f_verdict))
 
-    shown = sorted((i for i in dated if keep(i)), key=lambda i: i["due_date"])
+    # highlighted rows first, then by due date
+    shown = sorted((i for i in dated if keep(i)), key=lambda i: (i["id"] not in focus_ids, i["due_date"]))
 
     # ---------------- the table ----------------
+    ui.anchor("reg-table")
     st.markdown("**What's due**")
+    if focus_ids and focus != "needs_date":
+        hidden = len(focus_ids - {i["id"] for i in shown})
+        st.caption(f"Highlighted at the top: {len(focus_ids) - hidden} row(s)"
+                   + (f" ({hidden} more hidden by the filters)" if hidden else "")
+                   + ". Click the card again to clear.")
+        ui.scroll_to_once("reg-table", "reg_focus")
     if not shown:
         st.caption("Nothing matches the filters.")
     else:
@@ -121,6 +158,10 @@ def render(*, entities: list, items: list, profile: dict, today: dt.date, docs_b
             })
         alerts = [alert[i["id"]] for i in shown]
         verdicts = [verdict[i["id"]] for i in shown]
+        lit = [i["id"] in focus_ids for i in shown]
+
+        def _highlight(row: pd.Series) -> list:
+            return [ui.HIGHLIGHT_BG if lit[row.name] else ""] * len(row)
 
         def _due_colors(col: pd.Series) -> list:
             return [f"color: {utils.COMPLIANCE_ALERT_COLORS[a]}" if a in ("overdue", "due_soon") else ""
@@ -131,10 +172,11 @@ def render(*, entities: list, items: list, profile: dict, today: dt.date, docs_b
 
         event = st.dataframe(
             pd.DataFrame(rows).style
+            .apply(_highlight, axis=1)
             .apply(_due_colors, subset=["Due date", "Days left", "Status"])
             .apply(_verdict_colors, subset=["Compliance"]),
             use_container_width=True, hide_index=True, on_select="rerun", selection_mode="single-row",
-            key=f"reg_table_{ent['id']}_{ver('reg_table')}",
+            key=f"reg_table_{ent['id']}_{ver('reg_table')}_{focus}",  # row order changes with the highlight
             column_config={"Days left": st.column_config.NumberColumn("Days left", format="%d",
                                                                        help="Negative = days overdue")},
         )
@@ -146,33 +188,41 @@ def render(*, entities: list, items: list, profile: dict, today: dt.date, docs_b
                     docs_by_item, documents_section, flash, bump)
 
     # ---------------- needs a date ----------------
-    if undated:
-        with st.expander(f"⚪ Needs a date ({len(undated)}): can't be tracked until a due date is set"):
-            df = pd.DataFrame({
-                "id": pd.Series([i["id"] for i in undated], dtype="object"),
-                "Regulator": [i.get("regulator") or "" for i in undated],
-                "Obligation": [title(i) for i in undated],
-                "What to enter": [i.get("condition") or "" for i in undated],
-                "Due date": pd.Series([None] * len(undated), dtype="datetime64[ns]"),
-            })
-            edited = st.data_editor(
-                df, hide_index=True, use_container_width=True, key=f"reg_undated_{ver('reg_undated')}",
-                disabled=["Regulator", "Obligation", "What to enter"],
-                column_config={"id": None, "Due date": st.column_config.DateColumn("Due date", format="YYYY-MM-DD")},
-            )
-            if st.button("💾 Save dates", key="reg_undated_save"):
-                n = 0
-                for row in edited.to_dict("records"):
-                    v = row.get("Due date")
-                    if v is not None and not pd.isna(v):
-                        db.update_compliance_item(row["id"], due_date=pd.Timestamp(v).date().isoformat())
-                        n += 1
-                bump("reg_undated")
-                bump("reg_table")
-                flash(f"Saved {n} due date(s).")
-                st.rerun()
+    if undated and focus != "needs_date":
+        with st.expander(f"📅 Needs a date ({len(undated)}): can't be tracked until a due date is set"):
+            _undated_editor(undated, title, ver, bump, flash)
 
     # ---------------- event rules ----------------
+    _event_rules(rules, tracked, ent, profile, today, ver, bump, flash)
+
+
+def _undated_editor(undated: list, title, ver, bump, flash) -> None:
+    df = pd.DataFrame({
+        "id": pd.Series([i["id"] for i in undated], dtype="object"),
+        "Regulator": [i.get("regulator") or "" for i in undated],
+        "Obligation": [title(i) for i in undated],
+        "What to enter": [i.get("condition") or "" for i in undated],
+        "Due date": pd.Series([None] * len(undated), dtype="datetime64[ns]"),
+    })
+    edited = st.data_editor(
+        df, hide_index=True, use_container_width=True, key=f"reg_undated_{ver('reg_undated')}",
+        disabled=["Regulator", "Obligation", "What to enter"],
+        column_config={"id": None, "Due date": st.column_config.DateColumn("Due date", format="YYYY-MM-DD")},
+    )
+    if st.button("💾 Save dates", key="reg_undated_save"):
+        n = 0
+        for row in edited.to_dict("records"):
+            v = row.get("Due date")
+            if v is not None and not pd.isna(v):
+                db.update_compliance_item(row["id"], due_date=pd.Timestamp(v).date().isoformat())
+                n += 1
+        bump("reg_undated")
+        bump("reg_table")
+        flash(f"Saved {n} due date(s).")
+        st.rerun()
+
+
+def _event_rules(rules: list, tracked: list, ent: dict, profile: dict, today: dt.date, ver, bump, flash) -> None:
     if rules:
         with st.expander(f"⚡ Event rules ({len(rules)}): log something that happened to start its clock"):
             st.dataframe(pd.DataFrame([{

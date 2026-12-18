@@ -10,7 +10,7 @@ from db import (
 )
 import db
 
-if not hasattr(db, "list_project_approvals"):  # Streamlit Cloud can keep an old db module after a deploy
+if not hasattr(db, "clear_cache"):  # Streamlit Cloud can keep an old db module after a deploy
     import importlib
     importlib.reload(db)
 import notify
@@ -25,7 +25,9 @@ st.title("Dashboard")
 # is emailed once (if SMTP is configured). No banners here — the payment
 # tracker table below colours those rows instead.
 assets = list_digital_assets()
-notify.send_payment_reminders(assets)
+if not st.session_state.get("payment_reminders_checked"):  # once per session, not on every click
+    st.session_state["payment_reminders_checked"] = True
+    notify.send_payment_reminders(assets)
 
 projects = list_projects()
 
@@ -38,7 +40,9 @@ id_to_name = {pr["id"]: pr["full_name"] for pr in all_profiles}
 name_to_id = {v: k for k, v in id_to_name.items()}
 
 # Fetch every project's tasks once and reuse below (overview, progress cards + admin analytics).
-tasks_by_project = {p["id"]: list_tasks(project_id=p["id"]) for p in projects}
+tasks_by_project = {p["id"]: [] for p in projects}
+for _t in list_tasks():  # one query for all projects
+    tasks_by_project.setdefault(_t["project_id"], []).append(_t)
 
 # =====================================================================
 # Project overview — shown first. Click a project row to list its main

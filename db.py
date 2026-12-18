@@ -2,8 +2,11 @@
 Supabase client + all data-access helpers used across the app.
 Every read/write in the app goes through a function in this file.
 """
+import copy
 import datetime as dt
+import functools
 import os
+import time
 import re
 import uuid
 from typing import Optional
@@ -201,6 +204,20 @@ def list_comments(task_id: str) -> list:
         sb.table("comments")
         .select("*, profiles(full_name)")
         .eq("task_id", task_id)
+        .order("created_at")
+        .execute()
+        .data
+    )
+
+
+def list_comments_for_tasks(task_ids: list) -> list:
+    """Comments on many tasks in one query (oldest first)."""
+    if not task_ids:
+        return []
+    return (
+        get_client().table("comments")
+        .select("*, profiles(full_name)")
+        .in_("task_id", list(task_ids))
         .order("created_at")
         .execute()
         .data
@@ -627,3 +644,65 @@ def get_tasks_completed_in_range(user_id: str, start: dt.date, end: dt.date) -> 
         .execute()
     )
     return res.data
+
+
+# ---------------------------------------------------------------
+# Per-session read cache. Streamlit reruns the whole page on every click,
+# and each read is a round trip to Supabase, so reads are kept in this
+# browser session for CACHE_TTL seconds and any write clears them. The
+# cache lives in st.session_state (never shared between users: each
+# session reads with its own login and RLS).
+# ---------------------------------------------------------------
+CACHE_TTL = 120
+_CACHE_KEY = "_db_read_cache"
+
+
+def clear_cache() -> None:
+    """Drop every cached read for this session (after a write, or on Refresh)."""
+    try:
+        st.session_state.pop(_CACHE_KEY, None)
+    except Exception:
+        pass
+
+
+def _cached_read(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            store = st.session_state.setdefault(_CACHE_KEY, {})
+        except Exception:  # no Streamlit session (scripts)
+            return fn(*args, **kwargs)
+        key = (fn.__name__, repr(args), repr(sorted(kwargs.items())))
+        hit = store.get(key)
+        now = time.monotonic()
+        if hit is None or now - hit[0] > CACHE_TTL:
+            hit = (now, fn(*args, **kwargs))  # errors are raised, not cached
+            store[key] = hit
+        return copy.deepcopy(hit[1])  # callers may modify what they get
+    wrapper.uncached = fn
+    return wrapper
+
+
+def _write(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            clear_cache()
+    return wrapper
+
+
+# Reads: list_* / get_* plus the signed-link helpers. Writes: every other
+# public function here, except the e-mail reminder claims, which only touch
+# a bookkeeping column nobody displays.
+_READS = {"compliance_document_url", "project_approval_urls"}
+_NOT_WRAPPED = {"get_client", "clear_cache", "create_client",
+                "claim_asset_reminder", "release_asset_reminder",
+                "claim_compliance_reminder", "release_compliance_reminder"}
+for _name, _fn in list(globals().items()):
+    if (not callable(_fn) or _name.startswith("_") or _name in _NOT_WRAPPED
+            or getattr(_fn, "__module__", None) != __name__ or isinstance(_fn, type)):
+        continue
+    globals()[_name] = (_cached_read(_fn) if _name.startswith(("list_", "get_")) or _name in _READS
+                        else _write(_fn))

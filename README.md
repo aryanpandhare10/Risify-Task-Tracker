@@ -158,8 +158,19 @@ DFSA Category 4 firm in the DIFC, and whether it has:
   event creates a dated deadline that then shows in the table.
 - **⚪ Needs a date** — obligations whose date only the firm knows (DFSA fee invoice, DP
   registration anniversary, …).
+- The count cards at the top (Overdue, Due soon, Late last cycle, No record yet, Compliant, Needs a
+  date) are clickable: a card highlights its rows, moves them to the top of the table and scrolls
+  there; click it again to clear. Each count uses the same rule as the table's Status / Compliance
+  column. The Tracker tab has the same cards for all entities.
 Set up once with `supabase/compliance_obligations.sql` (adds the columns and the history table,
 and loads the register for Analah (DIFC) Limited; safe to re-run).
+
+### Speed
+Reads from Supabase are kept per browser session for 2 minutes (`db.py`, `CACHE_TTL`) and any
+write clears them, so clicks don't wait on the database. **🔄 Refresh data** in the sidebar
+reloads straight away (e.g. to see what a colleague just changed). The Compliance tabs run as
+fragments, so clicking a row only redraws that tab, and the Dashboard / Projects pages load all
+tasks and comments in one query each instead of one per project / task.
 
 ### Entity register
 

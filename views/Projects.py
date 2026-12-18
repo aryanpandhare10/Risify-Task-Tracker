@@ -19,6 +19,11 @@ from db import (
     create_comment,
 )
 import utils
+import db
+
+if not hasattr(db, "clear_cache"):  # Streamlit Cloud can keep an old db module after a deploy
+    import importlib
+    importlib.reload(db)
 
 profile = require_login()
 
@@ -90,7 +95,17 @@ with tab_tasks:
                 st.success("Task created.")
                 st.rerun()
 
-    root_tasks = list_tasks(project_id=project_id, parent_id="root_only")
+    # One query for the project's tasks + sub-tasks and one for all their
+    # comments, instead of two queries per task.
+    _project_tasks = list_tasks(project_id=project_id)
+    root_tasks = [x for x in _project_tasks if not x.get("parent_id")]
+    _subs_by_parent: dict = {}
+    for _x in sorted(_project_tasks, key=lambda x: x.get("created_at") or ""):
+        if _x.get("parent_id"):
+            _subs_by_parent.setdefault(_x["parent_id"], []).append(_x)
+    _comments_by_task: dict = {}
+    for _c in db.list_comments_for_tasks([x["id"] for x in root_tasks]):
+        _comments_by_task.setdefault(_c["task_id"], []).append(_c)
     st.write(f"**{len(root_tasks)} task(s)**")
 
     for t in root_tasks:
@@ -176,7 +191,7 @@ with tab_tasks:
                     st.rerun()
 
                 st.markdown("##### Sub-tasks")
-                subtasks = list_subtasks(t["id"])
+                subtasks = _subs_by_parent.get(t["id"], [])
                 if not subtasks:
                     st.caption("No sub-tasks yet.")
                 for st_ in subtasks:
@@ -251,7 +266,7 @@ with tab_tasks:
                     st.rerun()
 
                 st.markdown("##### Comments")
-                for c in list_comments(t["id"]):
+                for c in _comments_by_task.get(t["id"], []):
                     author = (c.get("profiles") or {}).get("full_name", "Someone")
                     st.markdown(f"**{author}:** {c['body']}")
                 with st.form(f"comment_form_{t['id']}"):

@@ -19,11 +19,12 @@ from db import (
 import db
 import utils
 
-if not hasattr(db, "list_compliance_history"):  # Streamlit Cloud can keep an old db module after a deploy
+if not hasattr(db, "clear_cache"):  # Streamlit Cloud can keep an old db module after a deploy
     import importlib
     importlib.reload(db)
     importlib.reload(utils)
 import reg_calendar
+import ui
 
 profile = require_login()
 if profile["role"] not in ("admin", "compliance"):
@@ -367,6 +368,13 @@ for d in all_docs:
         docs_by_entity.setdefault(d["entity_id"], []).append(d)
 
 
+def _register_xlsx(ents: list) -> bytes:
+    sig = repr(ents)
+    if ss.get("cp_xlsx_sig") != sig:
+        ss["cp_xlsx"], ss["cp_xlsx_sig"] = utils.entity_register_xlsx(ents), sig
+    return ss["cp_xlsx"]
+
+
 def _entity_label(eid) -> str:
     e = entity_by_id.get(eid)
     return e["name"] if e else "—"
@@ -388,23 +396,16 @@ if "cp_flash_error" in ss:
     st.error(ss.pop("cp_flash_error"))
 
 alerts = {i["id"]: utils.compliance_alert(i, today) for i in items}
-overdue = sorted((i for i in items if alerts[i["id"]] == "overdue"), key=lambda i: i["due_date"])
-due_soon = sorted((i for i in items if alerts[i["id"]] == "due_soon"), key=lambda i: i["due_date"])
-
-m1, m2, m3, m4 = st.columns(4)
-m1.metric("🔴 Overdue", len(overdue))
-m2.metric("🟠 Due soon", len(due_soon))
-m3.metric("Open items", sum(1 for i in items if i["status"] not in utils.COMPLIANCE_CLOSED_STATUSES
-                            and i.get("kind") != "event"))
-m4.metric("Entities", len(entities))
-if overdue or due_soon:
-    st.caption("Overdue items are red and due-soon items orange in the tables below; "
-               "use the filter *Only overdue / due soon* to list just those.")
-
+# Counts live inside each tab (clickable, scoped to that tab's table), so the
+# same number is never shown twice with different meanings.
 tab_reg, tab_tracker, tab_entities, tab_add = st.tabs(
     ["🏛️ DFSA / DIFC", "📅 Tracker", "🏢 Entities", "➕ Add item"])
 
-with tab_reg:
+
+# Fragments: clicking a row or a card in a tab reruns only that tab, not the
+# whole page. Saving anything calls st.rerun(), which refreshes everything.
+@st.fragment
+def _reg_tab() -> None:
     reg_calendar.render(
         entities=entities, items=items, profile=profile, today=today, docs_by_item=docs_by_item,
         documents_section=lambda docs, key, item_id=None, entity_id=None: _documents_section(
@@ -412,11 +413,17 @@ with tab_reg:
         flash=_flash, ver=_ver, bump=_bump,
     )
 
+
+with tab_reg:
+    _reg_tab()
+
+
 # ===============================================================
 # Tracker tab — all top-level items; click a row to edit it and
 # manage its sub-tasks and extra details.
 # ===============================================================
-with tab_tracker:
+@st.fragment
+def _tracker_tab() -> None:
     if not entities:
         st.info("No entities yet — add one on the **🏢 Entities** tab.")
     elif not roots:
@@ -440,6 +447,20 @@ with tab_tracker:
             )
             f_alert_only = st.toggle("Only overdue / due soon", key="cp_f_alert_only")
 
+        trackable = [i for i in roots if i.get("kind") != "event"]
+        tgroups = {k: {i["id"] for i in trackable if alerts[i["id"]] == k} for k in ("overdue", "due_soon")}
+        tfocus = ui.kpi_cards([
+            {"key": "overdue", "label": "🔴 Overdue", "value": len(tgroups["overdue"]),
+             "count": len(tgroups["overdue"])},
+            {"key": "due_soon", "label": "🟠 Due soon", "value": len(tgroups["due_soon"]),
+             "count": len(tgroups["due_soon"]),
+             "help": "Inside each item's reminder window ('Remind (days before)'). Click to highlight."},
+            {"key": "open", "label": "Open items",
+             "value": sum(1 for i in trackable if i["status"] not in utils.COMPLIANCE_CLOSED_STATUSES),
+             "count": 0, "help": "All entities, top-level items (not sub-tasks)."},
+        ], state_key="cp_focus", prefix="cp")
+        tfocus_ids = tgroups.get(tfocus) or set()
+
         needle = (f_search or "").strip().lower()
         shown = [
             i for i in roots
@@ -453,8 +474,15 @@ with tab_tracker:
         ]
         # Keep entity order from the Entities tab, then the item's own order.
         entity_rank = {eid: n for n, eid in enumerate(entity_ids)}
-        shown.sort(key=lambda i: (entity_rank.get(i["entity_id"], 0), i.get("sort_order") or 0,
-                                  i.get("category") or ""))
+        shown.sort(key=lambda i: (i["id"] not in tfocus_ids, entity_rank.get(i["entity_id"], 0),
+                                  i.get("sort_order") or 0, i.get("category") or ""))
+        ui.anchor("cp-table")
+        if tfocus_ids:
+            hidden = len(tfocus_ids - {i["id"] for i in shown})
+            st.caption(f"Highlighted at the top: {len(tfocus_ids) - hidden} row(s)"
+                       + (f" ({hidden} more hidden by the filters)" if hidden else "")
+                       + ". Click the card again to clear.")
+            ui.scroll_to_once("cp-table", "cp_focus")
 
         if not shown:
             st.caption(f"No items match the filters (0 of {len(roots)}).")
@@ -486,6 +514,11 @@ with tab_tracker:
                 })
             table_df = pd.DataFrame(rows)
 
+            shown_lit = [i["id"] in tfocus_ids for i in shown]
+
+            def _highlight(row: pd.Series) -> list:
+                return [ui.HIGHLIGHT_BG if shown_lit[row.name] else ""] * len(row)
+
             def _alert_colors(col: pd.Series) -> list:
                 return [
                     f"color: {utils.COMPLIANCE_ALERT_COLORS[a]}" if utils.COMPLIANCE_ALERT_COLORS[a] else ""
@@ -493,12 +526,13 @@ with tab_tracker:
                 ]
 
             event = st.dataframe(
-                table_df.style.apply(_alert_colors, subset=["Due / expiry date", "Days left", "Status"]),
+                table_df.style.apply(_highlight, axis=1)
+                .apply(_alert_colors, subset=["Due / expiry date", "Days left", "Status"]),
                 use_container_width=True, hide_index=True,
                 column_config={"Days left": st.column_config.NumberColumn(
                     "Days left", format="%d", help="Negative = days overdue")},
                 on_select="rerun", selection_mode="single-row",
-                key=f"cp_items_table_{_ver('items_table')}",
+                key=f"cp_items_table_{_ver('items_table')}_{tfocus}",
             )
             st.caption(f"Showing {len(shown)} of {len(roots)} item(s) · Click a row to edit it and its sub-tasks.")
 
@@ -563,10 +597,12 @@ with tab_tracker:
                             _flash(f"Saved “{_clean_text(e_particulars)}”.")
                             _bump("items_table")  # row order may change
                             st.rerun()
-                    b2.button(
-                        "✅ Mark done", key=f"cp_e_done_{k}", on_click=_mark_done, args=(it,),
+                    if b2.button(
+                        "✅ Mark done", key=f"cp_e_done_{k}",
                         help="Recurring items roll to the next due date; others are set to Done.",
-                    )
+                    ):
+                        _mark_done(it)
+                        st.rerun()
                     confirm = b3.checkbox("Confirm delete (incl. sub-tasks)", key=f"cp_e_confirm_{k}")
                     if b4.button("🗑️ Delete", key=f"cp_e_del_{k}", disabled=not confirm):
                         delete_compliance_item(k)
@@ -649,6 +685,11 @@ with tab_tracker:
                         _flash("Sub-tasks saved.")
                         st.rerun()
 
+
+
+with tab_tracker:
+    _tracker_tab()
+
 # ===============================================================
 # Entities tab — companies and individuals, with free-form details
 # ===============================================================
@@ -697,7 +738,7 @@ with tab_entities:
         cap_col.caption("Click an entity to edit it. Years since incorporation update automatically.")
         try:
             dl_col.download_button(
-                "⬇️ Download Excel", data=utils.entity_register_xlsx(entities),
+                "⬇️ Download Excel", data=_register_xlsx(entities),
                 file_name=f"entity_register_{today.isoformat()}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 use_container_width=True,

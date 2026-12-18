@@ -8,6 +8,10 @@ Page scripts live in views/ (not pages/, so Streamlit doesn't auto-list them).
 """
 import streamlit as st
 
+import db
+if not hasattr(db, "clear_cache"):  # Streamlit Cloud can keep an old db module after a deploy
+    import importlib
+    importlib.reload(db)
 from auth import require_login, logout_button
 from db import list_compliance_entities, list_compliance_items
 import notify
@@ -21,6 +25,11 @@ st.sidebar.title("🔷 Risify Portal")
 st.sidebar.write(f"Signed in as **{profile['full_name']}**")
 st.sidebar.caption(role.title())
 logout_button()
+if st.sidebar.button("🔄 Refresh data", use_container_width=True,
+                     help="Pages keep what they loaded for up to 2 minutes so clicks are fast. "
+                          "Refresh to see changes other people just made."):
+    db.clear_cache()
+    st.rerun()
 
 project_pages = [
     st.Page("views/Dashboard.py", title="Dashboard", icon="🏠", default=role != "compliance"),
