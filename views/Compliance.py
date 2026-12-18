@@ -16,7 +16,14 @@ from db import (
     list_compliance_documents, upload_compliance_document, compliance_document_url,
     delete_compliance_document, COMPLIANCE_DOC_MAX_BYTES,
 )
+import db
 import utils
+
+if not hasattr(db, "list_compliance_history"):  # Streamlit Cloud can keep an old db module after a deploy
+    import importlib
+    importlib.reload(db)
+    importlib.reload(utils)
+import reg_calendar
 
 profile = require_login()
 if profile["role"] not in ("admin", "compliance"):
@@ -298,15 +305,29 @@ def _documents_section(docs: list, key: str, item_id=None, entity_id=None) -> No
         st.rerun()
 
 
+def _record_history(item: dict) -> None:
+    """Keep a record of each completion (on time / late), used by the DFSA / DIFC view."""
+    if not item.get("due_date"):
+        return
+    try:
+        db.add_compliance_history(
+            item["id"], item["due_date"], today.isoformat(),
+            utils.completion_outcome(dt.date.fromisoformat(item["due_date"]), today), None, profile["id"],
+        )
+    except Exception:
+        pass  # history table not set up yet: marking done still works
+
+
 def _mark_done(item: dict) -> None:
     """Recurring items roll forward one cycle (due date and start date) and go
     back to Pending; one-time / no-frequency items are set to Done."""
+    _record_history(item)
     months = utils.COMPLIANCE_FREQUENCY_MONTHS.get(item.get("frequency"))
     if months and item.get("due_date"):
-        nxt = utils.add_months(dt.date.fromisoformat(item["due_date"]), months)
+        nxt = utils.roll_due(dt.date.fromisoformat(item["due_date"]), months)
         fields = {"due_date": nxt.isoformat(), "status": "pending", "last_done_on": today.isoformat()}
         if item.get("start_date"):
-            fields["start_date"] = utils.add_months(
+            fields["start_date"] = utils.roll_due(
                 dt.date.fromisoformat(item["start_date"]), months
             ).isoformat()
         update_compliance_item(item["id"], **fields)
@@ -371,25 +392,25 @@ overdue = sorted((i for i in items if alerts[i["id"]] == "overdue"), key=lambda 
 due_soon = sorted((i for i in items if alerts[i["id"]] == "due_soon"), key=lambda i: i["due_date"])
 
 m1, m2, m3, m4 = st.columns(4)
-m1.metric("Overdue", len(overdue))
-m2.metric("Due soon", len(due_soon))
-m3.metric("Open items", sum(1 for i in items if i["status"] not in utils.COMPLIANCE_CLOSED_STATUSES))
+m1.metric("🔴 Overdue", len(overdue))
+m2.metric("🟠 Due soon", len(due_soon))
+m3.metric("Open items", sum(1 for i in items if i["status"] not in utils.COMPLIANCE_CLOSED_STATUSES
+                            and i.get("kind") != "event"))
 m4.metric("Entities", len(entities))
+if overdue or due_soon:
+    st.caption("Overdue items are red and due-soon items orange in the tables below; "
+               "use the filter *Only overdue / due soon* to list just those.")
 
-if overdue:
-    st.error("**Overdue**\n" + "\n".join(
-        f"- **{_entity_label(i['entity_id'])}** — {_item_title(i)}: due {i['due_date']} "
-        f"({utils.due_when(utils.compliance_days_left(i, today))})"
-        for i in overdue
-    ))
-if due_soon:
-    st.warning("**Due soon**\n" + "\n".join(
-        f"- **{_entity_label(i['entity_id'])}** — {_item_title(i)}: due {i['due_date']} "
-        f"({utils.due_when(utils.compliance_days_left(i, today))})"
-        for i in due_soon
-    ))
+tab_reg, tab_tracker, tab_entities, tab_add = st.tabs(
+    ["🏛️ DFSA / DIFC", "📅 Tracker", "🏢 Entities", "➕ Add item"])
 
-tab_tracker, tab_entities, tab_add = st.tabs(["📅 Tracker", "🏢 Entities", "➕ Add item"])
+with tab_reg:
+    reg_calendar.render(
+        entities=entities, items=items, profile=profile, today=today, docs_by_item=docs_by_item,
+        documents_section=lambda docs, key, item_id=None, entity_id=None: _documents_section(
+            docs, key, item_id=item_id, entity_id=entity_id),
+        flash=_flash, ver=_ver, bump=_bump,
+    )
 
 # ===============================================================
 # Tracker tab — all top-level items; click a row to edit it and
@@ -422,7 +443,8 @@ with tab_tracker:
         needle = (f_search or "").strip().lower()
         shown = [
             i for i in roots
-            if (f_entity is None or i["entity_id"] == f_entity)
+            if i.get("kind") != "event"
+            and (f_entity is None or i["entity_id"] == f_entity)
             and entity_by_id.get(i["entity_id"], {}).get("kind") in f_kind
             and (not i.get("category") or i["category"] in f_category)
             and i["status"] in f_status
@@ -449,8 +471,11 @@ with tab_tracker:
                     "Frequency": utils.COMPLIANCE_FREQUENCY_LABELS.get(i.get("frequency"), "Not set"),
                     "Start date": i.get("start_date") or "",
                     "Due / expiry date": i.get("due_date") or "",
-                    "Alert": utils.compliance_alert_label(i, today),
-                    "Status": utils.COMPLIANCE_STATUS_LABELS.get(i["status"], i["status"]),
+                    "Days left": (utils.compliance_days_left(i, today)
+                                  if i["status"] not in utils.COMPLIANCE_CLOSED_STATUSES else None),
+                    "Status": (utils.COMPLIANCE_ALERT_SHORT[alerts[i["id"]]]
+                               if alerts[i["id"]] in ("overdue", "due_soon")
+                               else utils.COMPLIANCE_STATUS_LABELS.get(i["status"], i["status"])),
                     "Sub-tasks": (
                         f"{sum(1 for s in subs if s['status'] in utils.COMPLIANCE_CLOSED_STATUSES)}/{len(subs)}"
                         if subs else ""
@@ -468,8 +493,10 @@ with tab_tracker:
                 ]
 
             event = st.dataframe(
-                table_df.style.apply(_alert_colors, subset=["Due / expiry date", "Alert", "Status"]),
+                table_df.style.apply(_alert_colors, subset=["Due / expiry date", "Days left", "Status"]),
                 use_container_width=True, hide_index=True,
+                column_config={"Days left": st.column_config.NumberColumn(
+                    "Days left", format="%d", help="Negative = days overdue")},
                 on_select="rerun", selection_mode="single-row",
                 key=f"cp_items_table_{_ver('items_table')}",
             )

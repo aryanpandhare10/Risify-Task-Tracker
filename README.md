@@ -143,6 +143,24 @@ kept in the private `project-approvals` Storage bucket. Set up once by running
 `supabase/project_approvals.sql` in the SQL Editor (the database enforces who can upload:
 only while the project is completed).
 
+### DFSA / DIFC regulatory view (Compliance page, first tab)
+One consolidated, dynamic list of what Analah (DIFC) Limited must do to stay compliant as a
+DFSA Category 4 firm in the DIFC, and whether it has:
+- **What's due** — every dated obligation (DFSA returns, auditor's reports, AML return, PI cover,
+  DIFC licence and Confirmation Statement, DEWS, payroll, tax, rent …) sorted by due date, with
+  *Days left* (negative = overdue) in red / orange like the payment tracker, and a **Compliance**
+  verdict: ❌ Overdue · ⚠️ Breached last cycle · ✅ Compliant · ⚪ No record yet.
+- Click a row for the rule, **what compliance means** for the firm's category, the evidence to keep,
+  its history, and **Record as done** (on time or late is worked out from the date; recurring items
+  roll to the next cycle; *Previous cycle* records an earlier filing without rolling). Ongoing
+  conditions such as capital are recorded as *Met / Not met*.
+- **⚡ Event rules** — e.g. material cyber incident → notify the DFSA within 72 hours. Logging an
+  event creates a dated deadline that then shows in the table.
+- **⚪ Needs a date** — obligations whose date only the firm knows (DFSA fee invoice, DP
+  registration anniversary, …).
+Set up once with `supabase/compliance_obligations.sql` (adds the columns and the history table,
+and loads the register for Analah (DIFC) Limited; safe to re-run).
+
 ### Entity register
 
 The Entities tab lists companies in register format (country, type, business

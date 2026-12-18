@@ -365,6 +365,73 @@ def compliance_alert_label(item: dict, today: dt.date = None) -> str:
     return ""
 
 
+# Short status words for tables (colour does the shouting, not text).
+COMPLIANCE_ALERT_SHORT = {"overdue": "Overdue", "due_soon": "Due soon", "ok": "Upcoming", "done": "Done"}
+
+
+def roll_due(d: dt.date, months: int) -> dt.date:
+    """Next cycle's date. Month-end dates stay at month-end (31 Jan -> 30 Apr ->
+    31 Jul), otherwise the day is kept (clamped to the month's length)."""
+    nxt = add_months(d, months)
+    if d.day == calendar.monthrange(d.year, d.month)[1]:
+        nxt = nxt.replace(day=calendar.monthrange(nxt.year, nxt.month)[1])
+    return nxt
+
+
+# ---------------------------------------------------------------
+# Regulatory obligations (DFSA / DIFC view): history and verdicts
+# ---------------------------------------------------------------
+OBLIGATION_KIND_LABELS = {"deadline": "Deadline", "condition": "Ongoing condition", "event": "Event rule"}
+HISTORY_OUTCOME_LABELS = {
+    "on_time": "✅ On time", "late": "❌ Late", "met": "✅ Condition met",
+    "not_met": "❌ Condition not met", "recorded": "☑️ Done (date not recorded)",
+}
+# Verdict on whether the firm is compliant with an obligation right now.
+VERDICT_LABELS = {
+    "overdue": "❌ Overdue",
+    "breach": "⚠️ Breached last cycle",
+    "compliant": "✅ Compliant",
+    "unproven": "⚪ No record yet",
+    "needs_date": "⚪ Needs a date",
+}
+VERDICT_COLORS = {"overdue": "red", "breach": "orange", "compliant": "green", "unproven": None, "needs_date": None}
+
+
+def completion_outcome(due: dt.date, done_on: dt.date) -> str:
+    return "on_time" if due is None or done_on <= due else "late"
+
+
+def obligation_verdict(item: dict, history: list, today: dt.date = None) -> str:
+    """overdue  - past due and not done (non-compliant now)
+    breach   - the last completed cycle was late, or the last check failed
+    compliant- the last cycle was done on time / the last check passed
+    unproven - nothing recorded yet
+    needs_date - no due date set, so it can't be tracked"""
+    if compliance_alert(item, today) == "overdue":
+        return "overdue"
+    if not item.get("due_date") and item.get("kind") != "event":
+        return "needs_date"
+    last = history[0]["outcome"] if history else None
+    if last in ("late", "not_met"):
+        return "breach"
+    if last in ("on_time", "met", "recorded"):
+        return "compliant"
+    return "unproven"
+
+
+def last_cycle_label(history: list) -> str:
+    if not history:
+        return ""
+    h = history[0]
+    label = HISTORY_OUTCOME_LABELS.get(h["outcome"], h["outcome"])
+    if h["outcome"] == "late" and h.get("done_on") and h.get("due_date"):
+        days = (dt.date.fromisoformat(h["done_on"]) - dt.date.fromisoformat(h["due_date"])).days
+        label += f" by {days} d"
+    if h.get("done_on"):
+        label += f" · {h['done_on']}"
+    return label
+
+
 def pairs_to_text(pairs) -> str:
     """[{'field': 'Policy no.', 'value': 'X1'}] -> 'Policy no.: X1'."""
     return "; ".join(

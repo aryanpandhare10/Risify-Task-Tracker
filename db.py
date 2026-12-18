@@ -355,6 +355,21 @@ def update_compliance_item(item_id: str, **fields) -> dict:
     return res.data[0]
 
 
+def list_compliance_history() -> list:
+    """Completion / check history, newest first (supabase/compliance_obligations.sql)."""
+    rows = get_client().table("compliance_item_history").select("*").execute().data
+    # newest cycle first; rows without a due date go by when they were recorded
+    return sorted(rows, key=lambda r: (r.get("due_date") or r.get("created_at") or "", r.get("created_at") or ""),
+                  reverse=True)
+
+
+def add_compliance_history(item_id: str, due_date, done_on, outcome: str, note, recorded_by: str) -> None:
+    get_client().table("compliance_item_history").insert({
+        "item_id": item_id, "due_date": due_date, "done_on": done_on, "outcome": outcome,
+        "note": note, "recorded_by": recorded_by,
+    }).execute()
+
+
 def delete_compliance_item(item_id: str) -> None:
     """Deletes the item and, via FK cascade, its sub-items and document rows;
     then removes those documents' files from storage."""
